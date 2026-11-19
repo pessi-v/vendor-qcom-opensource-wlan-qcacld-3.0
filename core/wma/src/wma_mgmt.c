@@ -4422,6 +4422,25 @@ static int wma_mgmt_rx_process(void *handle, uint8_t *data,
 
 	wma_mem_endianness_based_copy(qdf_nbuf_data(wbuf),
 			bufp, mgmt_rx_params->buf_len);
+	{
+		/* lilac awdl rx: count action / AWDL frames from firmware */
+		static u32 lilac_act, lilac_awdl;
+		const uint8_t *d = qdf_nbuf_data(wbuf);
+		uint32_t len = mgmt_rx_params->buf_len;
+
+		if (len >= 25 && (d[0] & 0xfc) == 0xd0) {
+			lilac_act++;
+			if ((len) >= 29 && ((d)[0] & 0xfc) == 0xd0 && (d)[24] == 127 && (d)[25] == 0x00 && (d)[26] == 0x17 && (d)[27] == 0xf2 && (d)[28] == 0x08) {
+				lilac_awdl++;
+				pr_debug("lilac awdl rx: wma AWDL a2 %pM a3 %pM rssi %d chan %u (action %u awdl %u)\n",
+						   d + 10, d + 16, mgmt_rx_params->rssi, mgmt_rx_params->channel,
+						   lilac_act, lilac_awdl);
+			} else if (lilac_act % 50 == 1) {
+				pr_debug("lilac awdl rx: wma action cat %u a3 %pM (action %u awdl %u)\n",
+				       d[24], d + 16, lilac_act, lilac_awdl);
+			}
+		}
+	}
 
 	psoc = (struct wlan_objmgr_psoc *)
 				wma_handle->psoc;

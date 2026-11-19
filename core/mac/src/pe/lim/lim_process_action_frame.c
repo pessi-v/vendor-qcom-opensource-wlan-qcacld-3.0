@@ -2080,6 +2080,24 @@ void lim_process_action_frame(tpAniSirGlobal mac_ctx,
 					session,
 					WMA_GET_RX_RSSI_NORMALIZED(
 					rx_pkt_info));
+		} else if (frame_len >= 5 &&
+			   ((uint8_t *)action_hdr)[1] == 0x00 &&
+			   ((uint8_t *)action_hdr)[2] == 0x17 &&
+			   ((uint8_t *)action_hdr)[3] == 0xf2 &&
+			   ((uint8_t *)action_hdr)[4] == 0x08) {
+			/* lilac awdl rx: forward AWDL frames (OUI 00:17:f2, type 8) */
+			pr_debug("lilac awdl rx: session %d forward a2 %pM\n",
+					   session->smeSessionId, mac_hdr->sa);
+			lim_send_sme_mgmt_frame_ind(mac_ctx,
+					mac_hdr->fc.subType,
+					(uint8_t *) mac_hdr,
+					frame_len +
+					sizeof(tSirMacMgmtHdr),
+					session->smeSessionId,
+					WMA_GET_RX_CH(rx_pkt_info),
+					session,
+					WMA_GET_RX_RSSI_NORMALIZED(
+					rx_pkt_info));
 		} else {
 			pe_debug("Dropping the vendor specific action frame"
 					"beacause of (WES Mode not enabled "
@@ -2331,6 +2349,23 @@ void lim_process_action_frame_no_session(tpAniSirGlobal pMac, uint8_t *pBd)
 				       action_hdr->actionID);
 			break;
 		}
+		break;
+	case SIR_MAC_ACTION_VENDOR_SPECIFIC_CATEGORY:
+		/* lilac awdl rx: forward AWDL frames (OUI 00:17:f2, type 8) */
+		if (frame_len >= 5 && pBody[1] == 0x00 && pBody[2] == 0x17 &&
+		    pBody[3] == 0xf2 && pBody[4] == 0x08) {
+			pr_debug("lilac awdl rx: no-session forward a2 %pM\n",
+					   mac_hdr->sa);
+			lim_send_sme_mgmt_frame_ind(pMac,
+					mac_hdr->fc.subType,
+					(uint8_t *) mac_hdr,
+					frame_len + sizeof(tSirMacMgmtHdr), 0,
+					WMA_GET_RX_CH(pBd), NULL,
+					WMA_GET_RX_RSSI_NORMALIZED(pBd));
+			break;
+		}
+		pe_warn("Unhandled action frame without session: %x",
+			       action_hdr->category);
 		break;
 	default:
 		pe_warn("Unhandled action frame without session: %x",
