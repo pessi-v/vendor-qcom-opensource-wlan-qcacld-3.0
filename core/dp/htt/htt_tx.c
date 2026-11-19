@@ -1753,6 +1753,9 @@ htt_tx_desc_init(htt_pdev_handle pdev,
 #endif /* HTT_PADDR64 */
 
 	pkt_type = msdu_info->info.l2_hdr_type;
+	/* LILAC_NWIFI: AWDL data with an 802.11 header from wlan_hdd_tx_rx.c */
+	if (qdf_unlikely(((struct sk_buff *)msdu)->mark == 0x4157444c))
+		pkt_type = htt_pkt_type_native_wifi;
 
 	if (qdf_likely(pdev->cfg.ce_classify_enabled)) {
 		if (qdf_likely(pkt_type == htt_pkt_type_eth2 ||

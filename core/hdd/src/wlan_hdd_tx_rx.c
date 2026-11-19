@@ -30,6 +30,7 @@
 #include <wlan_hdd_napi.h>
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
+#include <asm/unaligned.h>
 #include <linux/etherdevice.h>
 #include <linux/if_ether.h>
 #include <linux/inetdevice.h>
@@ -854,6 +855,45 @@ void hdd_tx_rx_collect_connectivity_stats_info(struct sk_buff *skb,
  *
  * Return: Always returns NETDEV_TX_OK
  */
+/* lilac AWDL: AWDL 802.3 frames go to the firmware as native-wifi (lilac_nwifi) */
+static int lilac_nwifi;
+module_param(lilac_nwifi, int, 0644);
+static unsigned int lilac_nwifi_n[2]; /* converted, not converted (no headroom) */
+
+static void lilac_nwifi_convert(struct sk_buff *skb)
+{
+	static const u8 awdl_llc[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2 };
+	static const u8 awdl_bssid[ETH_ALEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+	u8 dst[ETH_ALEN], src[ETH_ALEN];
+	u8 *h;
+
+	if (skb->len < ETH_HLEN + sizeof(awdl_llc) ||
+	    get_unaligned_be16(skb->data + 12) >= 0x600 ||
+	    memcmp(skb->data + ETH_HLEN, awdl_llc, sizeof(awdl_llc)))
+		return;
+	if (is_multicast_ether_addr(skb->data) && lilac_nwifi != 2)
+		return;
+	if (skb_cow_head(skb, 24 - ETH_HLEN)) {
+		if ((lilac_nwifi_n[1]++ & 0xff) == 0)
+			pr_info("lilac nwifi: no headroom (%u)\n", skb_headroom(skb));
+		return;
+	}
+	memcpy(dst, skb->data, ETH_ALEN);
+	memcpy(src, skb->data + ETH_ALEN, ETH_ALEN);
+	skb_pull(skb, ETH_HLEN);
+	h = skb_push(skb, 24);
+	memset(h, 0, 24);
+	h[0] = 0x08; /* data, not to or from a DS */
+	memcpy(h + 4, dst, ETH_ALEN);
+	memcpy(h + 10, src, ETH_ALEN);
+	memcpy(h + 16, awdl_bssid, ETH_ALEN);
+	skb_reset_mac_header(skb);
+	skb->mark = 0x4157444c;
+	if ((lilac_nwifi_n[0]++ & 0xff) == 0)
+		pr_debug("lilac nwifi: converted %u (no headroom %u), %pM len %u\n",
+		       lilac_nwifi_n[0], lilac_nwifi_n[1], dst, skb->len);
+}
+
 static netdev_tx_t __hdd_hard_start_xmit(struct sk_buff *skb,
 					 struct net_device *dev)
 {
@@ -1064,6 +1104,9 @@ static netdev_tx_t __hdd_hard_start_xmit(struct sk_buff *skb,
 		++adapter->hdd_stats.tx_rx_stats.tx_dropped_ac[ac];
 		goto drop_pkt_and_release_skb;
 	}
+
+	if (adapter->device_mode == QDF_IBSS_MODE && lilac_nwifi)
+		lilac_nwifi_convert(skb);
 
 	if (adapter->tx_fn(adapter->txrx_vdev,
 		 (qdf_nbuf_t)skb) != NULL) {
