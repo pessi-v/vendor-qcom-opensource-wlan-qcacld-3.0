@@ -144,6 +144,127 @@ static const struct kernel_param_ops lilac_promisc_ops = {
 	.set = lilac_promisc_set,
 };
 module_param_cb(lilac_promisc, &lilac_promisc_ops, NULL, 0200);
+
+/* lilac peer: write-only module parameter that creates a peer for a foreign MAC */
+extern uint8_t lilac_peer_macs[4][6];
+extern int lilac_peer_n;
+
+static void lilac_peer_dump(tp_wma_handle wma)
+{
+	int i;
+
+	for (i = 0; i < wma->max_bssid; i++) {
+		struct wma_txrx_node *n = &wma->interfaces[i];
+
+		if (!n->handle)
+			continue;
+		pr_info("lilac peer: vdev %d type %u sub %u bssid %pM peers %d up %d\n", i,
+		       n->type, n->sub_type, n->bssid, n->peer_count,
+		       wma_is_vdev_up(i));
+	}
+}
+
+static int lilac_peer_set(const char *val, const struct kernel_param *kp)
+{
+	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	struct cdp_pdev *pdev = cds_get_context(QDF_MODULE_ID_TXRX);
+	unsigned int vdev_id, m[6], flags;
+	uint8_t mac[6];
+	struct cdp_vdev *vdev;
+	void *peer;
+	uint8_t peer_id;
+	QDF_STATUS st;
+	int i;
+
+	if (!wma || !soc || !pdev)
+		return -EAGAIN;
+	if (!strncmp(val, "dump", 4)) {
+		lilac_peer_dump(wma);
+		return 0;
+	}
+	if (sscanf(val, "%u %x:%x:%x:%x:%x:%x %x", &vdev_id, &m[0], &m[1], &m[2],
+		   &m[3], &m[4], &m[5], &flags) != 8)
+		return -EINVAL;
+	if (vdev_id >= wma->max_bssid || !wma->interfaces[vdev_id].handle)
+		return -ENODEV;
+	for (i = 0; i < 6; i++)
+		mac[i] = m[i];
+	vdev = wma->interfaces[vdev_id].handle;
+
+	if (flags == 0) {
+		peer = cdp_peer_find_by_addr(soc, pdev, mac, &peer_id);
+		if (!peer) {
+			pr_info("lilac peer: remove %pM: no such peer\n", mac);
+			return 0;
+		}
+		st = wma_remove_peer(wma, mac, vdev_id, peer, false);
+		pr_info("lilac peer: remove %pM vdev %u: %d\n", mac, vdev_id, st);
+		return 0;
+	}
+
+	if (flags & 1) {
+		st = wma_create_peer(wma, pdev, vdev, mac, WMI_PEER_TYPE_DEFAULT,
+				     vdev_id, false);
+		peer = cdp_peer_find_by_addr_and_vdev(soc, pdev, vdev, mac, &peer_id);
+		pr_info("lilac peer: create %pM vdev %u: %d, host peer %pK local id %u\n",
+		       mac, vdev_id, st, peer, peer ? peer_id : 0xff);
+		if (st != QDF_STATUS_SUCCESS || !peer)
+			return 0;
+		if (lilac_peer_n < 4)
+			memcpy(lilac_peer_macs[lilac_peer_n++], mac, 6);
+		cdp_peer_state_update(soc, pdev, mac, OL_TXRX_PEER_STATE_AUTH);
+		pr_info("lilac peer: %pM host state -> AUTH\n", mac);
+	}
+
+	if (flags & 2) {
+		tpAddStaParams p = qdf_mem_malloc(sizeof(*p));
+		static const uint16_t b[4] = { 2, 4, 11, 22 };
+		static const uint16_t a[8] = { 12, 18, 24, 36, 48, 72, 96, 108 };
+		uint8_t chan = wma->interfaces[vdev_id].channel;
+
+		if (!p)
+			return -ENOMEM;
+		qdf_mem_copy(p->staMac, mac, 6);
+		qdf_mem_copy(p->bssId, wma->interfaces[vdev_id].bssid, 6);
+		p->smesessionId = vdev_id;
+		p->staType = STA_ENTRY_PEER;
+		p->assocId = 1;
+		p->listenInterval = 1;
+		if (chan && chan <= 14)
+			for (i = 0; i < 4 && i < SIR_NUM_11B_RATES; i++)
+				p->supportedRates.llbRates[i] = b[i];
+		for (i = 0; i < 8 && i < SIR_NUM_11A_RATES; i++)
+			p->supportedRates.llaRates[i] = a[i];
+		if (flags & 8) {
+			p->htCapable = 1;
+			p->ch_width = CH_WIDTH_20MHZ;
+			p->supportedRates.supportedMCSSet[0] = 0xff;
+			p->fShortGI20Mhz = 1;
+			p->wmmEnabled = 1;
+			p->ht_caps = 0x11ce;
+			p->maxAmpduSize = 3;
+			p->maxAmpduDensity = 6;
+		}
+		st = wma_send_peer_assoc(wma, (chan && chan <= 14) ?
+					 eSIR_11G_NW_TYPE : eSIR_11A_NW_TYPE, p);
+		pr_info("lilac peer: peer assoc %pM vdev %u chan %u ht %d: %d\n", mac, vdev_id, chan, !!(flags & 8), st);
+		qdf_mem_free(p);
+		/* wma_send_peer_assoc moves the host peer state by staType; put it back to AUTH */
+		cdp_peer_state_update(soc, pdev, mac, OL_TXRX_PEER_STATE_AUTH);
+	}
+
+	if (flags & 4) {
+		st = wma_set_peer_param(wma, mac, WMI_PEER_AUTHORIZE, 1, vdev_id);
+		pr_info("lilac peer: authorize %pM vdev %u: %d\n", mac, vdev_id, st);
+	}
+	return 0;
+}
+
+static const struct kernel_param_ops lilac_peer_ops = {
+	.set = lilac_peer_set,
+};
+module_param_cb(lilac_peer, &lilac_peer_ops, NULL, 0200);
 #include <wlan_logging_sock_svc.h>
 
 /**

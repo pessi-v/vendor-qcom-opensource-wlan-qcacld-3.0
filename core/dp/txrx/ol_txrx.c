@@ -5721,6 +5721,32 @@ static QDF_STATUS ol_txrx_enqueue_rx_frames(
  *
  * Return: None
  */
+/* lilac peer: MACs created through the lilac_peer knob (wma_mgmt.c); rx from them is logged */
+uint8_t lilac_peer_macs[4][6];
+int lilac_peer_n;
+
+static void lilac_peer_rx_log(struct ol_txrx_peer_t *peer, qdf_nbuf_t list)
+{
+	static uint32_t n;
+	int i, hit = 0;
+	qdf_nbuf_t m;
+
+	for (i = 0; i < lilac_peer_n && i < 4; i++)
+		if (!memcmp(peer->mac_addr.raw, lilac_peer_macs[i], 6))
+			hit = 1;
+	if (!hit)
+		return;
+	for (m = list; m; m = qdf_nbuf_next(m)) {
+		uint32_t len = qdf_nbuf_len(m);
+
+		n++;
+		if (n <= 40 || (n % 200) == 0)
+			pr_debug("lilac peer rx: #%u from %pM state %d local_id %u len %u data %*ph\n",
+			       n, peer->mac_addr.raw, peer->state, peer->local_id, len,
+			       (int)(len < 48 ? len : 48), qdf_nbuf_data(m));
+	}
+}
+
 void ol_rx_data_process(struct ol_txrx_peer_t *peer,
 			qdf_nbuf_t rx_buf_list)
 {
@@ -5736,6 +5762,8 @@ void ol_rx_data_process(struct ol_txrx_peer_t *peer,
 		ol_txrx_err("peer/pdev is NULL");
 		goto drop_rx_buf;
 	}
+
+	lilac_peer_rx_log(peer, rx_buf_list);
 
 	qdf_assert(peer->vdev);
 
