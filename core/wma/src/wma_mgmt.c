@@ -74,6 +74,76 @@
 #include "wma_twt.h"
 #include <wlan_mlme_main.h>
 #include "wlan_pkt_capture_ucfg_api.h"
+
+/* lilac promisc knob: write-only module parameter that sends the firmware's promiscuous-rx commands */
+#include <linux/moduleparam.h>
+
+static QDF_STATUS lilac_send_rx_filter_promisc(tp_wma_handle wma, uint32_t enable)
+{
+	wmi_pdev_set_rx_filter_promiscuous_cmd_fixed_param *cmd;
+	uint16_t len = sizeof(*cmd);
+	wmi_buf_t buf = wmi_buf_alloc(wma->wmi_handle, len);
+	QDF_STATUS ret;
+
+	if (!buf)
+		return QDF_STATUS_E_NOMEM;
+	cmd = (wmi_pdev_set_rx_filter_promiscuous_cmd_fixed_param *)wmi_buf_data(buf);
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		WMITLV_TAG_STRUC_wmi_pdev_set_rx_filter_promiscuous_cmd_fixed_param,
+		WMITLV_GET_STRUCT_TLVLEN(wmi_pdev_set_rx_filter_promiscuous_cmd_fixed_param));
+	cmd->pdev_id = WMI_PDEV_ID_SOC;
+	cmd->rx_filter_promiscuous_enable = enable;
+	ret = wmi_unified_cmd_send(wma->wmi_handle, buf, len,
+				   WMI_PDEV_SET_RX_FILTER_PROMISCUOUS_CMDID);
+	if (QDF_IS_STATUS_ERROR(ret))
+		wmi_buf_free(buf);
+	return ret;
+}
+
+static QDF_STATUS lilac_send_pdev_promisc_param(tp_wma_handle wma, uint32_t value)
+{
+	wmi_pdev_set_param_cmd_fixed_param *cmd;
+	uint16_t len = sizeof(*cmd);
+	wmi_buf_t buf = wmi_buf_alloc(wma->wmi_handle, len);
+	QDF_STATUS ret;
+
+	if (!buf)
+		return QDF_STATUS_E_NOMEM;
+	cmd = (wmi_pdev_set_param_cmd_fixed_param *)wmi_buf_data(buf);
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		WMITLV_TAG_STRUC_wmi_pdev_set_param_cmd_fixed_param,
+		WMITLV_GET_STRUCT_TLVLEN(wmi_pdev_set_param_cmd_fixed_param));
+	cmd->pdev_id = WMI_PDEV_ID_SOC;
+	cmd->param_id = WMI_PDEV_PARAM_SET_PROMISC_MODE_CMDID;
+	cmd->param_value = value;
+	ret = wmi_unified_cmd_send(wma->wmi_handle, buf, len,
+				   WMI_PDEV_SET_PARAM_CMDID);
+	if (QDF_IS_STATUS_ERROR(ret))
+		wmi_buf_free(buf);
+	return ret;
+}
+
+static int lilac_promisc_set(const char *val, const struct kernel_param *kp)
+{
+	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+	unsigned int v;
+	QDF_STATUS r1, r2;
+
+	if (kstrtouint(val, 0, &v))
+		return -EINVAL;
+	if (!wma || !wma->wmi_handle)
+		return -EAGAIN;
+	r1 = lilac_send_rx_filter_promisc(wma, v & 1);
+	r2 = lilac_send_pdev_promisc_param(wma, (v >> 1) & 1);
+	pr_info("lilac promisc knob: v %u: RX_FILTER_PROMISCUOUS(%u) send %d, PDEV_PARAM 0x62(%u) send %d\n",
+	       v, v & 1, r1, (v >> 1) & 1, r2);
+	return 0;
+}
+
+static const struct kernel_param_ops lilac_promisc_ops = {
+	.set = lilac_promisc_set,
+};
+module_param_cb(lilac_promisc, &lilac_promisc_ops, NULL, 0200);
 #include <wlan_logging_sock_svc.h>
 
 /**
