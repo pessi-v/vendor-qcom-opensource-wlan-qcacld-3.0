@@ -468,8 +468,24 @@ static void hdd_get_transmit_sta_id(struct hdd_adapter *adapter,
 		 * This check is necessary to make sure station id is not
 		 * overwritten for UC traffic in IBSS or NDI mode
 		 */
-		if (mcbc_addr)
+		if (mcbc_addr) {
 			*station_id = sta_ctx->broadcast_staid;
+		} else if (QDF_IS_STATUS_ERROR(status) &&
+			   adapter->device_mode == QDF_IBSS_MODE) {
+			/* lilac AWDL: IBSS unicast to a txrx-only peer (lilac_peer) */
+			void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+			void *pdev = cds_get_context(QDF_MODULE_ID_TXRX);
+			uint8_t local_id = HDD_WLAN_INVALID_STA_ID;
+			static unsigned int lilac_n;
+
+			if (soc && pdev &&
+			    cdp_peer_find_by_addr(soc, pdev, dst_addr->bytes,
+						  &local_id))
+				*station_id = local_id;
+			if ((lilac_n++ & 0xff) == 0)
+				pr_debug("lilac ibss tx: %pM -> local id %u (#%u)\n",
+				       dst_addr->bytes, local_id, lilac_n);
+		}
 	} else {
 		/* For the rest, traffic is directed to AP/P2P GO */
 		if (eConnectionState_Associated == sta_ctx->conn_info.connState)
